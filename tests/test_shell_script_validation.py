@@ -133,6 +133,8 @@ exit 0
         env["PATH"] = "/nonexistent"
         env.pop("VIRTUAL_ENV", None)
         env.pop("UV_PROJECT_ENVIRONMENT", None)
+        env.pop("BASH_ENV", None)
+        env.pop("UV_PYTHON", None)
 
         result = subprocess.run(
             [str(self.script_path)],
