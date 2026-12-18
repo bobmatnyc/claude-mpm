@@ -764,12 +764,12 @@ class UnifiedMonitorServer:
                         )
 
                     # Check if file exists and is readable
-                    if not Path(file_path).exists():
+                    if not resolved.exists():
                         return web.json_response(
                             {"success": False, "error": "File not found"}, status=404
                         )
 
-                    if not Path(file_path).is_file():
+                    if not resolved.is_file():
                         return web.json_response(
                             {"success": False, "error": "Path is not a file"},
                             status=400,
@@ -777,7 +777,7 @@ class UnifiedMonitorServer:
 
                     # Read file content (with size limit for safety)
                     max_size = 10 * 1024 * 1024  # 10MB limit
-                    file_size = Path(file_path).stat().st_size
+                    file_size = resolved.stat().st_size
 
                     if file_size > max_size:
                         return web.json_response(
@@ -789,9 +789,7 @@ class UnifiedMonitorServer:
                         )
 
                     try:
-                        with Path(file_path).open(
-                            encoding="utf-8",
-                        ) as f:
+                        with resolved.open(encoding="utf-8") as f:
                             content = f.read()
                             lines = content.count("\n") + 1
                     except UnicodeDecodeError:
@@ -802,7 +800,7 @@ class UnifiedMonitorServer:
                         )
 
                     # Get file extension for type detection
-                    file_ext = Path(file_path).suffix.lstrip(".")
+                    file_ext = resolved.suffix.lstrip(".")
 
                     return web.json_response(
                         {
@@ -834,19 +832,20 @@ class UnifiedMonitorServer:
                     dir_path = Path(path)
 
                     # Security: ensure directory is under cwd
-                    if self._resolve_allowed(str(dir_path)) is None:
+                    resolved_dir = self._resolve_allowed(str(dir_path))
+                    if resolved_dir is None:
                         return web.json_response(
                             {"success": False, "error": "Path not allowed"},
                             status=403,
                         )
 
-                    if not dir_path.exists():
+                    if not resolved_dir.exists():
                         return web.json_response(
                             {"success": False, "error": "Directory not found"},
                             status=404,
                         )
 
-                    if not dir_path.is_dir():
+                    if not resolved_dir.is_dir():
                         return web.json_response(
                             {"success": False, "error": "Path is not a directory"},
                             status=400,
@@ -878,7 +877,7 @@ class UnifiedMonitorServer:
                     entries = []
                     try:
                         for entry in sorted(
-                            dir_path.iterdir(),
+                            resolved_dir.iterdir(),
                             key=lambda x: (not x.is_dir(), x.name.lower()),
                         ):
                             # Skip hidden files and excluded patterns
@@ -929,7 +928,7 @@ class UnifiedMonitorServer:
                     return web.json_response(
                         {
                             "success": True,
-                            "path": str(dir_path),
+                            "path": str(resolved_dir),
                             "directories": directories,
                             "files": files,
                             "total_directories": len(directories),
@@ -1249,10 +1248,26 @@ class UnifiedMonitorServer:
                 import subprocess  # nosec B404
 
                 try:
+                    import re
+
                     file_path = request.query.get("path", "")
                     commit_hash = request.query.get(
                         "commit", ""
                     )  # Optional commit hash
+
+                    # Security: validate commit hash to prevent option injection
+                    if commit_hash and not re.match(
+                        r"^[0-9a-fA-F]{4,40}$", commit_hash
+                    ):
+                        return web.json_response(
+                            {
+                                "success": False,
+                                "error": "Invalid commit hash",
+                                "diff": "",
+                                "has_changes": False,
+                            },
+                            status=400,
+                        )
 
                     if not file_path:
                         return web.json_response(
