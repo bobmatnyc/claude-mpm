@@ -266,8 +266,18 @@ class SocketIOServerCore:
                 ],  # 100MB from config
             )
 
-            # Create aiohttp application
-            self.app = web.Application()
+            # Host guard prevents DNS rebinding attacks
+            _core_allowed_hosts = {f"localhost:{self.port}", f"127.0.0.1:{self.port}"}
+
+            @web.middleware
+            async def _host_guard(request, handler):
+                host = request.headers.get("Host", "")
+                if host not in _core_allowed_hosts:
+                    return web.Response(status=403, text="Forbidden")
+                return await handler(request)
+
+            # Create aiohttp application with host guard
+            self.app = web.Application(middlewares=[_host_guard])
             assert self.sio is not None
             assert self.app is not None
             self.sio.attach(self.app)
@@ -743,7 +753,13 @@ class SocketIOServerCore:
             try:
                 # Get working directory from query params or use current directory
                 working_dir = request.query.get("path", str(Path.cwd()))
-                abs_working_dir = Path(working_dir).resolve().expanduser()
+
+                # Security: validate path is under cwd
+                try:
+                    abs_working_dir = Path(working_dir).resolve()
+                    abs_working_dir.relative_to(Path.cwd().resolve())
+                except (ValueError, OSError):
+                    return web.json_response({"error": "Path not allowed"}, status=403)
 
                 # Security check - ensure directory is accessible
                 if not abs_working_dir.exists():
@@ -849,9 +865,24 @@ class SocketIOServerCore:
                         status=400,
                     )
 
-                abs_path = Path(Path(file_path).resolve().expanduser())
+                # Security: reject paths starting with dash to prevent flag injection
+                if file_path.startswith("-"):
+                    return web.json_response(
+                        {"success": False, "error": "Invalid path", "commits": []},
+                        status=400,
+                    )
 
-                if not Path(abs_path).exists():
+                # Security: ensure path is under cwd
+                try:
+                    abs_path = Path(file_path).resolve()
+                    abs_path.relative_to(Path.cwd().resolve())
+                except (ValueError, OSError):
+                    return web.json_response(
+                        {"success": False, "error": "Path not allowed", "commits": []},
+                        status=403,
+                    )
+
+                if not abs_path.exists():
                     return web.json_response(
                         {"success": False, "error": "File not found", "commits": []},
                         status=404,
@@ -870,7 +901,7 @@ class SocketIOServerCore:
                     check=False,
                     capture_output=True,
                     text=True,
-                    cwd=Path(abs_path).parent,
+                    cwd=abs_path.parent,
                 )
 
                 commits = []
