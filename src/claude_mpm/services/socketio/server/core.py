@@ -249,7 +249,10 @@ class SocketIOServerCore:
             # Create Socket.IO server with centralized configuration
             # CRITICAL: These values MUST match client settings to prevent disconnections
             self.sio = socketio.AsyncServer(
-                cors_allowed_origins="*",
+                cors_allowed_origins=[
+                    f"http://localhost:{self.port}",
+                    f"http://127.0.0.1:{self.port}",
+                ],
                 logger=False,  # Disable Socket.IO's own logging
                 engineio_logger=False,
                 ping_interval=CONNECTION_CONFIG[
