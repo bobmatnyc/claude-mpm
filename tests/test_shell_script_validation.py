@@ -131,6 +131,8 @@ exit 0
         # Run script without Python available
         env = os.environ.copy()
         env["PATH"] = "/nonexistent"
+        env.pop("VIRTUAL_ENV", None)
+        env.pop("UV_PROJECT_ENVIRONMENT", None)
 
         result = subprocess.run(
             [str(self.script_path)],
