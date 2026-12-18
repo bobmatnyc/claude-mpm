@@ -213,6 +213,24 @@ async def test_git_path_starting_with_dash_rejected(client):
 
 
 # ---------------------------------------------------------------------------
+# Test: invalid commit hash is rejected in GET /api/file/diff
+# ---------------------------------------------------------------------------
+
+
+async def test_invalid_commit_hash_rejected(client, tmp_path):
+    """GET /api/file/diff with commit=--no-pager must receive HTTP 400."""
+    test_file = tmp_path / "test.txt"
+    test_file.write_text("content")
+
+    resp = await client.get(
+        "/api/file/diff",
+        params={"path": str(test_file), "commit": "--no-pager"},
+        headers={"Host": GOOD_HOST},
+    )
+    assert resp.status == 400
+
+
+# ---------------------------------------------------------------------------
 # Test 7: socketio.AsyncServer does not use wildcard cors_allowed_origins
 # ---------------------------------------------------------------------------
 
