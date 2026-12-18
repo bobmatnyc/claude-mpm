@@ -128,21 +128,50 @@ exit 0
 
     def test_script_handles_missing_python(self):
         """Test that the script handles missing Python gracefully."""
-        # Run script without Python available
-        env = os.environ.copy()
-        env["PATH"] = "/nonexistent"
+        with (
+            tempfile.TemporaryDirectory() as flat_tmp,
+            tempfile.TemporaryDirectory() as bin_tmp,
+        ):
+            project_root = Path(__file__).parent.parent
+            actual_script = (
+                project_root
+                / "src"
+                / "claude_mpm"
+                / "scripts"
+                / "claude-hook-handler.sh"
+            )
+            if not actual_script.exists():
+                self.skipTest("claude-hook-handler.sh not found")
 
-        result = subprocess.run(
-            [str(self.script_path)],
-            cwd=str(self.test_dir),
-            capture_output=True,
-            text=True,
-            env=env,
-            check=False,
-        )
+            dirname_path = shutil.which("dirname")
+            if dirname_path is None:
+                self.skipTest("dirname not found on host PATH")
+            Path(bin_tmp, "dirname").symlink_to(dirname_path)
 
-        # Should output continue action
-        self.assertIn('{"continue": true}', result.stdout)
+            flat_script = Path(flat_tmp) / "claude-hook-handler.sh"
+            shutil.copy2(str(actual_script), str(flat_script))
+            flat_script.chmod(0o755)
+
+            env = os.environ.copy()
+            env["PATH"] = bin_tmp
+            env.pop("VIRTUAL_ENV", None)
+            env.pop("UV_PROJECT_ENVIRONMENT", None)
+            env.pop("BASH_ENV", None)
+            env.pop("UV_PYTHON", None)
+
+            result = subprocess.run(
+                [str(flat_script)],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+
+            self.assertIn(
+                '{"continue": true}',
+                result.stdout,
+                f"stdout={result.stdout!r}; stderr={result.stderr!r}; rc={result.returncode}",
+            )
 
     def test_script_passes_arguments(self):
         """Test that arguments are passed to the Python module."""
