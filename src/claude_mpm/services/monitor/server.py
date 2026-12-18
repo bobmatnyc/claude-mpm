@@ -301,30 +301,50 @@ class UnifiedMonitorServer:
         try:
             # Create Socket.IO server with proper ping configuration
             self.sio = socketio.AsyncServer(
-                cors_allowed_origins="*",
+                cors_allowed_origins=[
+                    f"http://localhost:{self.port}",
+                    f"http://127.0.0.1:{self.port}",
+                ],
                 logger=True,  # Enable to see Socket.IO events and connection lifecycle
                 engineio_logger=True,  # Enable to see Engine.IO protocol handshake details
                 ping_interval=30,  # 30 seconds ping interval (matches client expectation)
                 ping_timeout=60,  # 60 seconds ping timeout (generous for stability)
             )
 
-            # CORS middleware for Vite dev server and cross-origin requests
+            # Host guard prevents DNS rebinding attacks
+            allowed_hosts = {f"localhost:{self.port}", f"127.0.0.1:{self.port}"}
+
+            @web.middleware
+            async def host_guard(request, handler):
+                host = request.headers.get("Host", "")
+                if host not in allowed_hosts:
+                    return web.Response(status=403, text="Forbidden")
+                return await handler(request)
+
+            # CORS middleware: reflect origin only for localhost
+            allowed_origins = {
+                f"http://localhost:{self.port}",
+                f"http://127.0.0.1:{self.port}",
+            }
+
             @web.middleware
             async def cors_middleware(request, handler):
+                origin = request.headers.get("Origin", "")
                 if request.method == "OPTIONS":
-                    return web.Response(
-                        headers={
-                            "Access-Control-Allow-Origin": "*",
-                            "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-                            "Access-Control-Allow-Headers": "Content-Type, If-None-Match",
-                        }
-                    )
+                    headers = {
+                        "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+                        "Access-Control-Allow-Headers": "Content-Type, If-None-Match",
+                    }
+                    if origin in allowed_origins:
+                        headers["Access-Control-Allow-Origin"] = origin
+                    return web.Response(headers=headers)
                 response = await handler(request)
-                response.headers["Access-Control-Allow-Origin"] = "*"
+                if origin in allowed_origins:
+                    response.headers["Access-Control-Allow-Origin"] = origin
                 return response
 
-            # Create aiohttp application with CORS middleware
-            self.app = web.Application(middlewares=[cors_middleware])
+            # Create aiohttp application with host guard and CORS middleware
+            self.app = web.Application(middlewares=[host_guard, cors_middleware])
 
             # Attach Socket.IO to the app
             self.sio.attach(self.app)
@@ -546,6 +566,20 @@ class UnifiedMonitorServer:
             self.logger.error(f"Error setting up file watcher: {e}")
             # Don't raise - hot reload is optional
 
+    def _resolve_allowed(self, path_str: str) -> Path | None:
+        """Resolve path and return it only if it is under Path.cwd(). Returns None if not allowed.
+
+        Why: Prevents directory traversal attacks by restricting file access to the cwd tree.
+        What: Resolves symlinks, then checks the result is under cwd.resolve().
+        Test: `test_path_outside_cwd_rejected`, `test_symlink_outside_cwd_rejected`
+        """
+        try:
+            resolved = Path(path_str).resolve()
+            resolved.relative_to(Path.cwd().resolve())
+            return resolved
+        except (ValueError, OSError):
+            return None
+
     def _setup_http_routes(self):
         """Setup HTTP routes for the dashboard."""
         try:
@@ -722,6 +756,13 @@ class UnifiedMonitorServer:
                             {"success": False, "error": "Invalid file path"}, status=400
                         )
 
+                    # Security: ensure path is under cwd
+                    resolved = self._resolve_allowed(file_path)
+                    if resolved is None:
+                        return web.json_response(
+                            {"success": False, "error": "Path not allowed"}, status=403
+                        )
+
                     # Check if file exists and is readable
                     if not Path(file_path).exists():
                         return web.json_response(
@@ -791,6 +832,13 @@ class UnifiedMonitorServer:
                     # Get path from query param, default to working directory
                     path = request.query.get("path", str(Path.cwd()))
                     dir_path = Path(path)
+
+                    # Security: ensure directory is under cwd
+                    if self._resolve_allowed(str(dir_path)) is None:
+                        return web.json_response(
+                            {"success": False, "error": "Path not allowed"},
+                            status=403,
+                        )
 
                     if not dir_path.exists():
                         return web.json_response(
@@ -909,7 +957,12 @@ class UnifiedMonitorServer:
                             status=400,
                         )
 
-                    path = Path(file_path)
+                    path = self._resolve_allowed(file_path)
+                    if path is None:
+                        return web.json_response(
+                            {"success": False, "error": "Path not allowed"},
+                            status=403,
+                        )
 
                     if not path.exists():
                         return web.json_response(
@@ -1124,7 +1177,25 @@ class UnifiedMonitorServer:
                             status=400,
                         )
 
-                    path = Path(file_path)
+                    # Security: reject paths starting with dash to prevent flag injection
+                    if file_path.startswith("-"):
+                        return web.json_response(
+                            {"success": False, "error": "Invalid path", "commits": []},
+                            status=400,
+                        )
+
+                    # Security: ensure path is under cwd
+                    path = self._resolve_allowed(file_path)
+                    if path is None:
+                        return web.json_response(
+                            {
+                                "success": False,
+                                "error": "Path not allowed",
+                                "commits": [],
+                            },
+                            status=403,
+                        )
+
                     if not path.exists():
                         return web.json_response(
                             {
@@ -1194,7 +1265,31 @@ class UnifiedMonitorServer:
                             status=400,
                         )
 
-                    path = Path(file_path)
+                    # Security: reject paths starting with dash to prevent flag injection
+                    if file_path.startswith("-"):
+                        return web.json_response(
+                            {
+                                "success": False,
+                                "error": "Invalid path",
+                                "diff": "",
+                                "has_changes": False,
+                            },
+                            status=400,
+                        )
+
+                    # Security: ensure path is under cwd
+                    path = self._resolve_allowed(file_path)
+                    if path is None:
+                        return web.json_response(
+                            {
+                                "success": False,
+                                "error": "Path not allowed",
+                                "diff": "",
+                                "has_changes": False,
+                            },
+                            status=403,
+                        )
+
                     if not path.exists():
                         return web.json_response(
                             {
@@ -1285,7 +1380,7 @@ class UnifiedMonitorServer:
 
                     # Check for uncommitted changes
                     uncommitted_result = subprocess.run(  # nosec B603 B607
-                        ["git", "diff", "HEAD", str(path)],
+                        ["git", "diff", "HEAD", "--", str(path)],
                         check=False,
                         capture_output=True,
                         text=True,
