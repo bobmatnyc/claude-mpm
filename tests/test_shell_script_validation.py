@@ -128,7 +128,10 @@ exit 0
 
     def test_script_handles_missing_python(self):
         """Test that the script handles missing Python gracefully."""
-        with tempfile.TemporaryDirectory() as flat_tmp:
+        with (
+            tempfile.TemporaryDirectory() as flat_tmp,
+            tempfile.TemporaryDirectory() as bin_tmp,
+        ):
             project_root = Path(__file__).parent.parent
             actual_script = (
                 project_root
@@ -140,12 +143,17 @@ exit 0
             if not actual_script.exists():
                 self.skipTest("claude-hook-handler.sh not found")
 
+            dirname_path = shutil.which("dirname")
+            if dirname_path is None:
+                self.skipTest("dirname not found on host PATH")
+            Path(bin_tmp, "dirname").symlink_to(dirname_path)
+
             flat_script = Path(flat_tmp) / "claude-hook-handler.sh"
             shutil.copy2(str(actual_script), str(flat_script))
             flat_script.chmod(0o755)
 
             env = os.environ.copy()
-            env["PATH"] = "/nonexistent"
+            env["PATH"] = bin_tmp
             env.pop("VIRTUAL_ENV", None)
             env.pop("UV_PROJECT_ENVIRONMENT", None)
             env.pop("BASH_ENV", None)
@@ -159,7 +167,11 @@ exit 0
                 check=False,
             )
 
-            self.assertIn('{"continue": true}', result.stdout)
+            self.assertIn(
+                '{"continue": true}',
+                result.stdout,
+                f"stdout={result.stdout!r}; stderr={result.stderr!r}; rc={result.returncode}",
+            )
 
     def test_script_passes_arguments(self):
         """Test that arguments are passed to the Python module."""
