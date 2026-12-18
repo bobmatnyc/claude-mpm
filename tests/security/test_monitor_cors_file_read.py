@@ -14,6 +14,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from src.claude_mpm.services.monitor.server import UnifiedMonitorServer
+from src.claude_mpm.services.socketio.server.core import SocketIOServerCore
 
 PORT = 8765
 GOOD_HOST = f"127.0.0.1:{PORT}"
@@ -266,3 +267,56 @@ async def test_socketio_allowed_origins_not_wildcard():
     assert f"http://localhost:{PORT}" in cors, (
         f"http://localhost:{PORT} must be in cors_allowed_origins"
     )
+
+
+# ---------------------------------------------------------------------------
+# Test: SocketIOServerCore adds host-guard to web.Application
+# ---------------------------------------------------------------------------
+
+
+async def test_socketio_core_host_guard():
+    """SocketIOServerCore._start_server must pass a host-guard middleware to web.Application."""
+    captured_middlewares: list = []
+
+    def capturing_app(**kwargs):
+        captured_middlewares.extend(kwargs.get("middlewares", []))
+        raise RuntimeError("test-stop-host-guard")
+
+    with (
+        patch(
+            "claude_mpm.services.socketio.server.core.socketio.AsyncServer"
+        ) as mock_sio_cls,
+        patch(
+            "claude_mpm.services.socketio.server.core.web.Application",
+            side_effect=capturing_app,
+        ),
+    ):
+        mock_sio_cls.return_value = MagicMock()
+        srv = SocketIOServerCore(port=PORT)
+        srv.logger = MagicMock()
+
+        with pytest.raises(RuntimeError, match="test-stop-host-guard"):
+            await srv._start_server()
+
+    assert captured_middlewares, (
+        "web.Application must receive at least one middleware (host guard)"
+    )
+
+    # Verify the first middleware behaves as a host guard
+    host_guard = captured_middlewares[0]
+
+    # Evil host → 403
+    mock_request = MagicMock()
+    mock_request.headers = {"Host": "evil.example.com"}
+    mock_handler = AsyncMock()
+    response = await host_guard(mock_request, mock_handler)
+    assert response.status == 403, "Evil host must be rejected with 403"
+    mock_handler.assert_not_called()
+
+    # Localhost → pass through
+    mock_request2 = MagicMock()
+    mock_request2.headers = {"Host": f"localhost:{PORT}"}
+    ok_response = web.Response(status=200)
+    mock_handler2 = AsyncMock(return_value=ok_response)
+    response2 = await host_guard(mock_request2, mock_handler2)
+    assert response2.status == 200
