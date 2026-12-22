@@ -29,13 +29,20 @@ from typing import Any
 #                     endswith("claude-mpm-hook.sh"), == "claude-hook"
 # service.py had:     "hook_wrapper.sh", "claude-hook-handler.sh",
 #                     "claude-mpm" in command, == "claude-hook"
+#
+# Note: the broad ``"claude-mpm"`` substring from ``service.py`` is
+# intentionally omitted here.  Every legitimate MPM hook script has a
+# specific filename already covered by the patterns above
+# (``hook_wrapper.sh``, ``claude-hook-handler.sh``, ``claude-hook-fast.sh``),
+# so the catch-all substring is redundant.  Keeping it would cause false
+# positives for user hooks whose command paths happen to contain the token
+# ``"claude-mpm"`` (e.g. ``/home/user/scripts/my-claude-mpm-backup.sh``).
 # ---------------------------------------------------------------------------
 
 _LEGACY_MPM_SUBSTRINGS: tuple[str, ...] = (
     "claude-hook-fast.sh",
     "claude-hook-handler.sh",
     "hook_wrapper.sh",
-    "claude-mpm",
 )
 
 _LEGACY_MPM_EXACT: tuple[str, ...] = ("claude-hook",)
