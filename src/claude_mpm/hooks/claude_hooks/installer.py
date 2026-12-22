@@ -1081,8 +1081,16 @@ main "$@"
         return is_valid, issues
 
     def uninstall_hooks(self) -> bool:
-        """
-        Remove Claude MPM hooks.
+        """Remove Claude MPM hooks.
+
+        WHY: Replaces the inline hook-identification logic (which only matched
+        ``cmd == "claude-hook"``, ``"claude-hook-handler.sh" in cmd``, and the
+        ``claude-mpm-hook.sh`` suffix) with the shared ``_is_our_hook`` predicate
+        from ``hook_identity.py``.  ``_is_our_hook`` checks the authoritative
+        ``_mpm: True`` marker first, then all legacy script-name substrings from
+        both installers.  Filtering is applied at the inner-hook level so user
+        hooks that share a group with an MPM hook are preserved rather than
+        dropped with the whole group.
 
         Returns:
             True if uninstallation successful, False otherwise
@@ -1090,64 +1098,91 @@ main "$@"
         try:
             self.logger.info("Uninstalling hooks...")
 
-            # Clean up old deployed scripts if they still exist
+            # Clean up old deployed scripts if they still exist.
             old_script = self.hooks_dir / "claude-mpm-hook.sh"
             if old_script.exists():
                 old_script.unlink()
                 self.logger.info(f"Removed old deployed script: {old_script}")
 
-            # Remove from Claude settings
+            # Remove MPM hooks from each settings file.
             settings_paths = [self.settings_file]
             if self.old_settings_file is not None:
                 settings_paths.append(self.old_settings_file)
 
             for settings_path in settings_paths:
-                if settings_path and settings_path.exists():
-                    with settings_path.open() as f:
-                        settings = json.load(f)
+                if not (settings_path and settings_path.exists()):
+                    continue
 
-                    if "hooks" in settings:
-                        # Remove claude-mpm hooks
-                        for event_type in list(settings["hooks"].keys()):
-                            hooks = settings["hooks"][event_type]
-                            # Filter out claude-mpm hooks
-                            filtered_hooks = []
-                            for h in hooks:
-                                # Check if this is a claude-mpm hook
-                                is_claude_mpm = False
-                                if isinstance(h, dict) and "hooks" in h:
-                                    # Check each hook command in the hooks array
-                                    for hook_cmd in h.get("hooks", []):
-                                        if (
-                                            isinstance(hook_cmd, dict)
-                                            and hook_cmd.get("type") == "command"
-                                        ):
-                                            cmd = hook_cmd.get("command", "")
-                                            if (
-                                                cmd == "claude-hook"
-                                                or "claude-hook-handler.sh" in cmd
-                                                or cmd.endswith("claude-mpm-hook.sh")
-                                            ):
-                                                is_claude_mpm = True
-                                                break
+                with settings_path.open() as f:
+                    settings = json.load(f)
 
-                                if not is_claude_mpm:
-                                    filtered_hooks.append(h)
+                if "hooks" not in settings:
+                    continue
 
-                            if filtered_hooks:
-                                settings["hooks"][event_type] = filtered_hooks
-                            else:
-                                del settings["hooks"][event_type]
+                hooks_removed = 0
+                events_cleaned: list[str] = []
 
-                        # Clean up empty hooks section
-                        if not settings["hooks"]:
-                            del settings["hooks"]
+                # Iterate ALL event types present in the file so that event
+                # types added after this installer was written (e.g. WorktreeCreate,
+                # SessionStart) are also cleaned up.
+                for event_type in list(settings["hooks"].keys()):
+                    groups = settings["hooks"][event_type]
+                    if not isinstance(groups, list):
+                        continue
 
-                        # Write back settings
-                        with settings_path.open("w") as f:
-                            json.dump(settings, f, indent=2, cls=_PathEncoder)
+                    new_groups: list = []
+                    event_removed = 0
 
-                        self.logger.info(f"Removed hooks from {settings_path}")
+                    for group in groups:
+                        if not isinstance(group, dict):
+                            new_groups.append(group)
+                            continue
+
+                        inner = group.get("hooks", [])
+                        if not isinstance(inner, list):
+                            new_groups.append(group)
+                            continue
+
+                        # Filter at inner-hook level: remove MPM hooks, keep user hooks.
+                        filtered_inner = [h for h in inner if not _is_our_hook(h)]
+                        removed_in_group = len(inner) - len(filtered_inner)
+                        event_removed += removed_in_group
+
+                        if filtered_inner:
+                            # Group still has non-MPM hooks — preserve it.
+                            updated_group = dict(group)
+                            updated_group["hooks"] = filtered_inner
+                            new_groups.append(updated_group)
+                        # else: group became empty — drop it entirely.
+
+                    if event_removed > 0:
+                        hooks_removed += event_removed
+                        events_cleaned.append(f"{event_type}:{event_removed}")
+                        self.logger.debug(
+                            f"Removed {event_removed} MPM hook(s) from {event_type}"
+                        )
+
+                    if new_groups:
+                        settings["hooks"][event_type] = new_groups
+                    else:
+                        del settings["hooks"][event_type]
+
+                # Clean up empty hooks section.
+                if not settings["hooks"]:
+                    del settings["hooks"]
+
+                with settings_path.open("w") as f:
+                    json.dump(settings, f, indent=2, cls=_PathEncoder)
+
+                if hooks_removed > 0:
+                    self.logger.info(
+                        "Removed %d MPM hook(s) from %s (%s)",
+                        hooks_removed,
+                        settings_path,
+                        ", ".join(events_cleaned),
+                    )
+                else:
+                    self.logger.info(f"No MPM hooks found in {settings_path}")
 
             self.logger.info("Hook uninstallation completed")
             return True
